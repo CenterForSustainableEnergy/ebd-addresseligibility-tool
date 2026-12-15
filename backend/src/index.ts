@@ -5,6 +5,11 @@ import { serveStatic } from "hono/bun";
 import { cors } from "hono/cors";
 import { rateLimiter } from "hono-rate-limiter";
 import Papa from "papaparse";
+import {
+	checkAddressMatch,
+	standardizedAddress,
+	UNCONFIRMED_ADDRESS_MESSAGE,
+} from "./address";
 import { loadStripIndex, stripCfaAt } from "./strips";
 
 // -----------------------------------
@@ -180,9 +185,23 @@ app.post("/api/validate", limiter, async (c) => {
 			return c.json({ error: "No match found", raw: smartyData }, 404);
 
 		const candidate = smartyData[0];
+		const standardized = standardizedAddress(candidate);
+
+		// Smarty returns a best guess even for an address it cannot find
+		// (changing the suffix or ZIP); refuse to check eligibility on a guess.
+		const check = checkAddressMatch(candidate);
+		if (!check.confirmed)
+			return c.json(
+				{
+					error: "Address could not be confirmed",
+					reason: "unconfirmed_address",
+					message: UNCONFIRMED_ADDRESS_MESSAGE,
+				},
+				422,
+			);
+
 		const lat = candidate?.metadata?.latitude;
 		const lon = candidate?.metadata?.longitude;
-		const standardized = `${candidate.delivery_line_1}, ${candidate.last_line}`;
 		const zipcode = candidate?.components?.zipcode;
 
 		return c.json({ standardized, lat, lon, zipcode, raw: smartyData });

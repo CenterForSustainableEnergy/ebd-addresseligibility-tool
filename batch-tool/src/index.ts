@@ -9,6 +9,7 @@ import { cors } from "hono/cors";
 import Papa from "papaparse";
 
 import XLSX from "xlsx";
+import { checkAddressMatch, standardizedAddress } from "./address";
 import { decideEligibility } from "./eligibility";
 import { loadStripIndex, stripCfaAt, type TractRow } from "./strips";
 
@@ -365,6 +366,19 @@ async function lookupAddress(
 		}
 
 		const candidate = smartyData[0];
+
+		// Smarty returns a best guess even for an address it cannot find
+		// (changing the suffix or ZIP, or using a ZIP+4 centroid). Report it
+		// instead of deciding eligibility for a different place.
+		if (!checkAddressMatch(candidate).confirmed) {
+			return {
+				ok: false,
+				error:
+					"Address could not be confirmed — check the house number, street name and ZIP",
+				status: 404,
+			};
+		}
+
 		const lat = candidate?.metadata?.latitude;
 		const lon = candidate?.metadata?.longitude;
 
@@ -451,7 +465,7 @@ async function lookupAddress(
 
 		const result: AddressResult = {
 			InputAddress: address,
-			StandardizedAddress: `${candidate.delivery_line_1}, ${candidate.last_line}`,
+			StandardizedAddress: standardizedAddress(candidate),
 			ZipCode: zip,
 			County: county,
 			CensusTract: censusTract,

@@ -10,6 +10,9 @@
 			body: JSON.stringify({ address }),
 		});
 		const validateData = await respValidate.json();
+		// 422: Smarty only guessed at the address; show why, check nothing.
+		if (respValidate.status === 422)
+			return { unconfirmed: true, message: validateData.message };
 		if (!validateData.lat || !validateData.lon) return null;
 
 		// Step 2: Spatial overlay (ArcGIS)
@@ -26,6 +29,21 @@
 
 		// Merge both results
 		return { ...validateData, ...overlayData };
+	}
+
+	// Smarty-supplied text goes into innerHTML, so escape it.
+	function escapeHtml(text) {
+		return String(text).replace(
+			/[&<>"']/g,
+			(ch) =>
+				({
+					"&": "&amp;",
+					"<": "&lt;",
+					">": "&gt;",
+					'"': "&quot;",
+					"'": "&#39;",
+				})[ch],
+		);
 	}
 
 	// -----------------------------------------
@@ -85,8 +103,17 @@
 						return;
 					}
 
+					if (data.unconfirmed) {
+						results.innerHTML = `<p>${escapeHtml(
+							data.message ||
+								"We couldn't confirm this address. Please check it and try again.",
+						)}</p>`;
+						return;
+					}
+
 					let html = `
   <div class="ebd-results" style="margin-top: 1rem; border: 1px solid #ddd; padding: 1rem; border-radius: 0.5rem;">
+    <p><strong>Results for:</strong> ${escapeHtml(data.standardized || address)}</p>
     <p><strong>Eligibility:</strong> ${data.message || "—"}</p>
   </div>
 `;
