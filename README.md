@@ -11,6 +11,16 @@ It can be embedded directly into the EBD program website via a single `<script>`
 
 - **Address validation + geocoding**  
   → via [Smarty US Street API](https://www.smarty.com/products/us-street-api).
+  - **Unconfirmed addresses get no answer (2026-12).** Smarty returns a best
+    guess even for an address it cannot find: it may change the street suffix
+    or ZIP and place the point at a ZIP+4 or ZIP centroid. Eligibility is only
+    checked when USPS confirms the address (DPV `Y`/`S`/`D`), or when it is a
+    non-postal location Smarty placed on a rooftop or parcel without ignoring
+    any input. Otherwise `/api/validate` returns `422` and the widget asks the
+    user to check the address. The rule is in `backend/src/address.ts`
+    (identical copy in `batch-tool/src/address.ts`).
+  - The widget shows the address that was actually checked ("Results for:"),
+    so a corrected street or ZIP is visible to the user.
 
 - **Spatial overlay**  
   → via ArcGIS REST service for census tract and region lookup.

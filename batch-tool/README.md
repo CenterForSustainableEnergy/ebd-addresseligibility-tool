@@ -76,6 +76,14 @@ locations that aren't USPS-deliverable, e.g. rural addresses). If that returns
 nothing, it retries with `match=invalid`, which recovers minor street-name
 misspellings at the cost of looser matching.
 
+Either way, a row only gets an eligibility answer when the match is confirmed:
+USPS-deliverable (DPV `Y`/`S`/`D`), or a non-postal location placed on a
+rooftop or parcel with no input ignored (`src/address.ts`). Anything else —
+e.g. a house number USPS does not recognise, or a point Smarty could only put
+at a ZIP+4 or ZIP centroid — is reported in the `Error` column as "Address
+could not be confirmed" instead of being decided for the wrong place. Check
+`StandardizedAddress` for rows where Smarty corrected the street or ZIP.
+
 ---
 
 ## Input CSV format
