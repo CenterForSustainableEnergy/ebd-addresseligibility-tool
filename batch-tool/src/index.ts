@@ -142,6 +142,7 @@ const MAX_REQUEST_BODY_SIZE = (() => {
 
 const FETCH_TIMEOUT_MS = 20_000;
 const MAX_ADDRESS_LENGTH = 500;
+const NO_ADDRESS_ERROR = "No address in this row";
 
 const DEFAULT_BATCH_CONCURRENCY = 3;
 const BATCH_CONCURRENCY = (() => {
@@ -578,8 +579,10 @@ async function processBatchFile(job: BatchJob, file: File) {
 	// the step callback does not throttle concurrency — all step() calls fire
 	// synchronously before any pause can take effect. Collecting first and
 	// processing in a separate phase lets us apply a real semaphore.
-	// Over-long addresses stay in the list, in their input position, so their
-	// error rows land where the address was rather than at the top.
+	// Every data row keeps its input position, so output row N is input row N:
+	// rows with no address are kept as "" and over-long addresses as-is, and
+	// both get an error row in place. Lines that are blank or only commas
+	// (skipEmptyLines "greedy") are not data rows and produce no output.
 	const addresses = await new Promise<string[]>((resolve, reject) => {
 		const collected: string[] = [];
 		let columnMap: AddressColumnMap | undefined;
@@ -595,7 +598,7 @@ async function processBatchFile(job: BatchJob, file: File) {
 
 		Papa.parse<Record<string, string>>(fileStream, {
 			header: true,
-			skipEmptyLines: true,
+			skipEmptyLines: "greedy",
 			step: (row, parser) => {
 				if (columnMap === undefined) {
 					const fields = row.meta.fields ?? [];
@@ -611,7 +614,7 @@ async function processBatchFile(job: BatchJob, file: File) {
 					columnMap = detected;
 				}
 				const address = extractAddress(row.data, columnMap);
-				if (address) collected.push(address);
+				collected.push(address ?? "");
 			},
 			complete: () => {
 				if (detectionError) {
@@ -636,7 +639,9 @@ async function processBatchFile(job: BatchJob, file: File) {
 
 	if (addresses === null) return;
 
-	if (!addresses.length) {
+	// A file with no usable address anywhere is a format problem, not a batch
+	// of per-row errors.
+	if (!addresses.some(Boolean)) {
 		job.status = "failed";
 		job.errorMessage = "CSV is empty or invalid format";
 		job.finishedAt = Date.now();
@@ -654,6 +659,10 @@ async function processBatchFile(job: BatchJob, file: File) {
 		BATCH_CONCURRENCY,
 		async (address: string): Promise<BatchRowResult> => {
 			try {
+				if (!address) {
+					job.errors += 1;
+					return { InputAddress: "", Error: NO_ADDRESS_ERROR };
+				}
 				if (address.length > MAX_ADDRESS_LENGTH) {
 					job.errors += 1;
 					return { InputAddress: address, Error: tooLongError };
