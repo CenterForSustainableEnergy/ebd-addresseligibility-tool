@@ -11,6 +11,7 @@ import Papa from "papaparse";
 import XLSX from "xlsx";
 import { checkAddressMatch, standardizedAddress } from "./address";
 import { decideEligibility } from "./eligibility";
+import { mapInOrder } from "./pool";
 import { loadStripIndex, stripCfaAt, type TractRow } from "./strips";
 
 // Bun-specific: import.meta.dir is the directory of this source file.
@@ -577,9 +578,10 @@ async function processBatchFile(job: BatchJob, file: File) {
 	// the step callback does not throttle concurrency — all step() calls fire
 	// synchronously before any pause can take effect. Collecting first and
 	// processing in a separate phase lets us apply a real semaphore.
+	// Over-long addresses stay in the list, in their input position, so their
+	// error rows land where the address was rather than at the top.
 	const addresses = await new Promise<string[]>((resolve, reject) => {
 		const collected: string[] = [];
-		const tooLong: string[] = [];
 		let columnMap: AddressColumnMap | undefined;
 		let detectionError: string | null = null;
 
@@ -609,29 +611,12 @@ async function processBatchFile(job: BatchJob, file: File) {
 					columnMap = detected;
 				}
 				const address = extractAddress(row.data, columnMap);
-				if (address) {
-					if (address.length <= MAX_ADDRESS_LENGTH) {
-						collected.push(address);
-					} else {
-						tooLong.push(address);
-					}
-				}
+				if (address) collected.push(address);
 			},
 			complete: () => {
 				if (detectionError) {
 					reject(new UserError(detectionError));
 					return;
-				}
-				if (tooLong.length) {
-					const tooLongError = `Address must be ${MAX_ADDRESS_LENGTH} characters or fewer`;
-					job.results.push(
-						...tooLong.map((address) => ({
-							InputAddress: address,
-							Error: tooLongError,
-						})),
-					);
-					job.errors += tooLong.length;
-					job.processed += tooLong.length;
 				}
 				resolve(collected);
 			},
@@ -651,52 +636,43 @@ async function processBatchFile(job: BatchJob, file: File) {
 
 	if (addresses === null) return;
 
-	const totalRows = addresses.length + job.processed;
-	if (!totalRows) {
+	if (!addresses.length) {
 		job.status = "failed";
 		job.errorMessage = "CSV is empty or invalid format";
 		job.finishedAt = Date.now();
 		return;
 	}
 
-	job.total = totalRows;
+	job.total = addresses.length;
 
 	// Phase 2: process with a worker pool so BATCH_CONCURRENCY is enforced
-	// without creating one promise per row.
-	const maxConcurrent = Math.max(1, BATCH_CONCURRENCY);
-	let nextIndex = 0;
-	const workerCount = Math.min(maxConcurrent, addresses.length);
-	await Promise.all(
-		Array.from({ length: workerCount }, async () => {
-			for (;;) {
-				const index = nextIndex;
-				nextIndex += 1;
-				if (index >= addresses.length) break;
-				const address = addresses[index];
-
-				try {
-					const lookup = await lookupAddress(address);
-					if (lookup.ok === true) {
-						job.results.push(lookup.data);
-					} else {
-						job.errors += 1;
-						job.results.push({ InputAddress: address, Error: lookup.error });
-						recordError(lookup.error, "batch", job.id);
-					}
-				} catch (err) {
-					// Do not log the address (PII).
-					console.error("Error processing an address:", err);
+	// without creating one promise per row. mapInOrder returns results in
+	// input order however the lookups finish.
+	const tooLongError = `Address must be ${MAX_ADDRESS_LENGTH} characters or fewer`;
+	job.results = await mapInOrder(
+		addresses,
+		BATCH_CONCURRENCY,
+		async (address: string): Promise<BatchRowResult> => {
+			try {
+				if (address.length > MAX_ADDRESS_LENGTH) {
 					job.errors += 1;
-					job.results.push({
-						InputAddress: address,
-						Error: "Processing failed",
-					});
-					recordError("Processing failed", "batch", job.id);
-				} finally {
-					job.processed += 1;
+					return { InputAddress: address, Error: tooLongError };
 				}
+				const lookup = await lookupAddress(address);
+				if (lookup.ok === true) return lookup.data;
+				job.errors += 1;
+				recordError(lookup.error, "batch", job.id);
+				return { InputAddress: address, Error: lookup.error };
+			} catch (err) {
+				// Do not log the address (PII).
+				console.error("Error processing an address:", err);
+				job.errors += 1;
+				recordError("Processing failed", "batch", job.id);
+				return { InputAddress: address, Error: "Processing failed" };
+			} finally {
+				job.processed += 1;
 			}
-		}),
+		},
 	);
 
 	const ALL_FIELDS: string[] = [
