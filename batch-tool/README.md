@@ -206,6 +206,12 @@ The strips come from `data/cfa_adjacent_strips.geojson`; see the main
 Rows that fail populate only `InputAddress` and `Error`; the remaining columns are
 blank.
 
+Output rows are in the same order as the input rows, one per input row: row N
+of the results is row N of the upload. A row whose address is empty gets
+`Error` = `No address in this row`. Lines that are blank or contain only commas
+are not rows and are left out. A file with no address in any row is rejected
+as a whole.
+
 ---
 
 This project was created using `bun init` in bun v1.2.22.
