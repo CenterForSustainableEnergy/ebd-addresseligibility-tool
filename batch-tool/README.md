@@ -180,7 +180,7 @@ curl "http://localhost:8282/api/errors?limit=50&source=batch"
 
 ## Output columns
 
-`InputAddress`, `StandardizedAddress`, `ZipCode`, `County`, `CensusTract`,
+`InputRow`, `InputAddress`, `StandardizedAddress`, `ZipCode`, `County`, `CensusTract`,
 `AssemblyDistrict`, `SenateDistrict`, `CaliforniaClimateZone`,
 `DisadvantagedCommunity`, `LowIncomeCommunity`, `CARB_PriorityPopulation`,
 `WithinHalfMileOfADisadvantagedCommunity`, `Potential CFA`, `AdjacentCFA`,
@@ -203,14 +203,34 @@ is one of:
 The strips come from `data/cfa_adjacent_strips.geojson`; see the main
 [README](../README.md#updating-the-cfa-list) for when to rebuild it.
 
-Rows that fail populate only `InputAddress` and `Error`; the remaining columns are
-blank.
+Rows that fail populate only `InputRow`, `InputAddress` and `Error`; the
+remaining columns are blank.
 
 Output rows are in the same order as the input rows, one per input row: row N
 of the results is row N of the upload. A row whose address is empty gets
 `Error` = `No address in this row`. Lines that are blank or contain only commas
 are not rows and are left out. A file with no address in any row is rejected
 as a whole.
+
+### `InputRow` and re-running failed rows
+
+`InputRow` numbers the rows of the upload 1, 2, 3, … (the header and the
+skipped blank lines are not counted, so `InputRow` 1 is spreadsheet row 2 when
+the file has no blank lines). It stays with each result, so the output can be
+sorted or filtered and still matched back to the input.
+
+If the upload has its own `InputRow` column (any capitalization), its values
+are returned as given instead. To fix failed rows without re-running the whole
+file:
+
+1. Filter the results to rows with an `Error`.
+2. Keep their `InputRow` and `InputAddress` columns, rename `InputAddress` to
+   `address`, and correct the addresses.
+3. Upload that file. The results carry the original `InputRow` values.
+4. Replace the failed rows in the first results by matching on `InputRow`.
+
+Errors that are not about the address (`Processing failed`, timeouts, rate
+limits) can be re-run unchanged.
 
 ---
 

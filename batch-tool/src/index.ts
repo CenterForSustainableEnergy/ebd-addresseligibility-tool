@@ -229,6 +229,10 @@ type BatchRowResult =
 			Error: string;
 	  };
 
+type InputRowEntry = { inputRow: string; address: string };
+
+type OutputRow = BatchRowResult & { InputRow: string };
+
 type BatchJobStatus = "processing" | "completed" | "failed";
 
 type BatchJob = {
@@ -239,7 +243,7 @@ type BatchJob = {
 	total: number;
 	processed: number;
 	errors: number;
-	results: BatchRowResult[];
+	results: OutputRow[];
 	csv?: string;
 	errorMessage?: string;
 };
@@ -583,9 +587,15 @@ async function processBatchFile(job: BatchJob, file: File) {
 	// rows with no address are kept as "" and over-long addresses as-is, and
 	// both get an error row in place. Lines that are blank or only commas
 	// (skipEmptyLines "greedy") are not data rows and produce no output.
-	const addresses = await new Promise<string[]>((resolve, reject) => {
-		const collected: string[] = [];
+	//
+	// Each row also gets an InputRow label: its position among the address rows
+	// (1, 2, 3, ...), or, when the upload has its own InputRow column, that
+	// column's value. Echoing it lets a re-run of only the failed rows come
+	// back carrying their original row numbers.
+	const rows = await new Promise<InputRowEntry[]>((resolve, reject) => {
+		const collected: InputRowEntry[] = [];
 		let columnMap: AddressColumnMap | undefined;
+		let inputRowColumn: string | undefined;
 		let detectionError: string | null = null;
 
 		const readable = Readable as typeof Readable & {
@@ -612,9 +622,15 @@ async function processBatchFile(job: BatchJob, file: File) {
 						return;
 					}
 					columnMap = detected;
+					inputRowColumn = fields.find(
+						(f) => f.trim().toLowerCase() === "inputrow",
+					);
 				}
 				const address = extractAddress(row.data, columnMap);
-				collected.push(address ?? "");
+				const inputRow = inputRowColumn
+					? (row.data[inputRowColumn]?.trim() ?? "")
+					: String(collected.length + 1);
+				collected.push({ inputRow, address: address ?? "" });
 			},
 			complete: () => {
 				if (detectionError) {
@@ -637,27 +653,27 @@ async function processBatchFile(job: BatchJob, file: File) {
 		return null;
 	});
 
-	if (addresses === null) return;
+	if (rows === null) return;
 
 	// A file with no usable address anywhere is a format problem, not a batch
 	// of per-row errors.
-	if (!addresses.some(Boolean)) {
+	if (!rows.some((r) => r.address)) {
 		job.status = "failed";
 		job.errorMessage = "CSV is empty or invalid format";
 		job.finishedAt = Date.now();
 		return;
 	}
 
-	job.total = addresses.length;
+	job.total = rows.length;
 
 	// Phase 2: process with a worker pool so BATCH_CONCURRENCY is enforced
 	// without creating one promise per row. mapInOrder returns results in
 	// input order however the lookups finish.
 	const tooLongError = `Address must be ${MAX_ADDRESS_LENGTH} characters or fewer`;
-	job.results = await mapInOrder(
-		addresses,
+	const results = await mapInOrder(
+		rows,
 		BATCH_CONCURRENCY,
-		async (address: string): Promise<BatchRowResult> => {
+		async ({ address }: InputRowEntry): Promise<BatchRowResult> => {
 			try {
 				if (!address) {
 					job.errors += 1;
@@ -683,8 +699,13 @@ async function processBatchFile(job: BatchJob, file: File) {
 			}
 		},
 	);
+	job.results = results.map((result, i) => ({
+		InputRow: rows[i].inputRow,
+		...result,
+	}));
 
 	const ALL_FIELDS: string[] = [
+		"InputRow",
 		"InputAddress",
 		"StandardizedAddress",
 		"ZipCode",
